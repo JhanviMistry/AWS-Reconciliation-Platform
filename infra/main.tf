@@ -31,6 +31,21 @@ variable "alert_email" {
   description = "Email address for operational alerts"
 }
 
+variable "bedrock_model_id" {
+  type        = string
+  description = "Model or inference profile ID that is called"
+}
+
+variable "bedrock_base_model_id" {
+  type        = string
+  description = "Foundation model the ID above routes to (same value if called directly)"
+}
+
+variable "enable_ai_summaries" {
+  type        = bool
+  default     = true
+  description = "Kill switch for the Bedrock summaries"
+}
 
 resource "random_id" "suffix" {
   byte_length = 4
@@ -170,7 +185,7 @@ resource "aws_lambda_function" "processor" {
   filename         = data.archive_file.processor.output_path
   source_code_hash = data.archive_file.processor.output_base64sha256
   timeout          = 30
-  memory_size      = 256
+  memory_size      = 1024
 
   environment {
     variables = {
@@ -185,7 +200,7 @@ resource "aws_lambda_function" "processor" {
 resource "aws_lambda_event_source_mapping" "processor" {
   event_source_arn        = aws_sqs_queue.uploads.arn
   function_name           = aws_lambda_function.processor.arn
-  batch_size              = 5
+  batch_size              = 1
   function_response_types = ["ReportBatchItemFailures"]
 }
 
@@ -214,6 +229,9 @@ resource "aws_dynamodb_table" "exceptions" {
   billing_mode = "PAY_PER_REQUEST"
   hash_key     = "record_id"
   range_key    = "rule"
+
+  stream_enabled   = true
+  stream_view_type = "NEW_IMAGE"
 
   attribute {
     name = "record_id"
@@ -430,4 +448,107 @@ resource "aws_cloudwatch_metric_alarm" "lambda_errors" {
 
 output "alerts_topic_arn" {
   value = aws_sns_topic.alerts.arn
+}
+
+# ---------- Reviewer assist (Bedrock) ----------
+data "aws_region" "current" {}
+
+data "archive_file" "explainer" {
+  type        = "zip"
+  source_dir  = "${path.module}/../src/explainer"
+  output_path = "${path.module}/explainer.zip"
+}
+
+resource "aws_cloudwatch_log_group" "explainer" {
+  name              = "/aws/lambda/exception-platform-explainer"
+  retention_in_days = 14
+}
+
+resource "aws_iam_role" "explainer" {
+  name = "exception-platform-explainer-role"
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect    = "Allow"
+      Principal = { Service = "lambda.amazonaws.com" }
+      Action    = "sts:AssumeRole"
+    }]
+  })
+}
+
+resource "aws_iam_role_policy" "explainer" {
+  name = "explainer-least-privilege"
+  role = aws_iam_role.explainer.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect   = "Allow"
+        Action   = ["logs:CreateLogStream", "logs:PutLogEvents"]
+        Resource = "${aws_cloudwatch_log_group.explainer.arn}:*"
+      },
+      {
+        Effect   = "Allow"
+        Action   = ["dynamodb:DescribeStream", "dynamodb:GetRecords", "dynamodb:GetShardIterator"]
+        Resource = aws_dynamodb_table.exceptions.stream_arn
+      },
+      {
+        Effect   = "Allow"
+        Action   = ["dynamodb:ListStreams"]
+        Resource = "*"
+      },
+      {
+        Effect   = "Allow"
+        Action   = ["dynamodb:UpdateItem"]
+        Resource = aws_dynamodb_table.exceptions.arn
+      },
+      {
+        Effect = "Allow"
+        Action = ["bedrock:InvokeModel"]
+        Resource = [
+          "arn:aws:bedrock:*::foundation-model/${var.bedrock_base_model_id}",
+          "arn:aws:bedrock:${data.aws_region.current.name}:${data.aws_caller_identity.current.account_id}:inference-profile/${var.bedrock_model_id}"
+        ]
+      }
+    ]
+  })
+}
+
+resource "aws_lambda_function" "explainer" {
+  function_name    = "exception-platform-explainer"
+  role             = aws_iam_role.explainer.arn
+  runtime          = "python3.12"
+  handler          = "handler.lambda_handler"
+  filename         = data.archive_file.explainer.output_path
+  source_code_hash = data.archive_file.explainer.output_base64sha256
+  timeout          = 60
+  memory_size      = 256
+
+  environment {
+    variables = {
+      EXCEPTIONS_TABLE = aws_dynamodb_table.exceptions.name
+      BEDROCK_MODEL_ID = var.bedrock_model_id
+    }
+  }
+
+  depends_on = [aws_cloudwatch_log_group.explainer]
+}
+
+resource "aws_lambda_event_source_mapping" "explainer" {
+  event_source_arn               = aws_dynamodb_table.exceptions.stream_arn
+  function_name                  = aws_lambda_function.explainer.arn
+  starting_position              = "LATEST"
+  batch_size                     = 5
+  maximum_retry_attempts         = 2
+  maximum_record_age_in_seconds  = 3600
+  bisect_batch_on_function_error = true
+  enabled                        = var.enable_ai_summaries
+
+  # Only new exceptions. Without this, writing ai_summary or a review
+  # decision would re-trigger the function in a loop.
+  filter_criteria {
+    filter {
+      pattern = jsonencode({ eventName = ["INSERT"] })
+    }
+  }
 }
