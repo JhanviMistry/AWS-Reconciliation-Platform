@@ -3,6 +3,7 @@ import logging
 import os
 from datetime import datetime, timezone
 from decimal import Decimal
+import time
 
 import boto3
 from boto3.dynamodb.types import TypeDeserializer
