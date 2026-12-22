@@ -1,0 +1,185 @@
+cat <<'EOF' > demo/index.html
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Exception & Reconciliation Platform — Read-Only Snapshot</title>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --card: #1e293b;
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --border: #334155;
+      --accent: #38bdf8;
+      --open: #f59e0b;
+      --resolved: #22c55e;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+    }
+    .wrap { max-width: 960px; margin: 0 auto; padding: 2rem 1.25rem 3rem; }
+    .banner {
+      background: rgba(56, 189, 248, 0.12);
+      border: 1px solid rgba(56, 189, 248, 0.4);
+      border-radius: 10px;
+      padding: 0.75rem 1rem;
+      font-size: 0.9rem;
+      color: #e0f2fe;
+      margin-bottom: 1.5rem;
+    }
+    h1 { margin: 0 0 0.25rem; font-size: 1.6rem; }
+    .subtitle { margin: 0 0 1.5rem; color: var(--muted); }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+      gap: 0.9rem;
+      margin-bottom: 1.75rem;
+    }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 1rem;
+    }
+    .label { font-size: 0.78rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+    .value { font-size: 1.35rem; font-weight: 700; margin-top: 0.25rem; }
+    .controls { display: flex; gap: 0.5rem; align-items: center; margin-bottom: 0.9rem; flex-wrap: wrap; }
+    button {
+      background: var(--card);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 0.45rem 0.8rem;
+      cursor: pointer;
+      font-size: 0.9rem;
+    }
+    button.active { border-color: var(--accent); color: var(--accent); font-weight: 600; }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      overflow: hidden;
+    }
+    th, td { padding: 0.75rem 0.9rem; text-align: left; border-bottom: 1px solid var(--border); font-size: 0.92rem; }
+    th { color: var(--muted); font-weight: 600; font-size: 0.8rem; text-transform: uppercase; }
+    tr:last-child td { border-bottom: none; }
+    .pill {
+      display: inline-block;
+      padding: 0.15rem 0.55rem;
+      border-radius: 999px;
+      font-size: 0.8rem;
+      font-weight: 600;
+    }
+    .pill.open { background: rgba(245, 158, 11, 0.18); color: var(--open); }
+    .pill.resolved { background: rgba(34, 197, 94, 0.18); color: var(--resolved); }
+    .error { color: #fca5a5; margin-top: 0.75rem; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="banner">
+      Read-only recruiter snapshot using synthetic fixtures — no live AWS API calls, mutations, or credentials.
+    </div>
+    <h1>Exception &amp; Reconciliation Platform</h1>
+    <p class="subtitle">Serverless SQS/Lambda/DynamoDB baseline &amp; exception queue preview</p>
+
+    <section class="grid" id="kpis" aria-label="Load and architecture metrics"></section>
+
+    <div class="controls" role="group" aria-label="Filter exceptions by status">
+      <button type="button" data-filter="all" class="active">All</button>
+      <button type="button" data-filter="open">Open</button>
+      <button type="button" data-filter="resolved">Resolved</button>
+    </div>
+
+    <table>
+      <thead>
+        <tr>
+          <th>Exception ID</th>
+          <th>Transaction</th>
+          <th>Reason</th>
+          <th>Amount</th>
+          <th>Status</th>
+        </tr>
+      </thead>
+      <tbody id="rows"></tbody>
+    </table>
+    <div id="err" class="error"></div>
+  </div>
+
+  <script>
+    let allExceptions = [];
+    let activeFilter = "all";
+
+    function renderExceptions() {
+      const tbody = document.getElementById("rows");
+      const filtered = activeFilter === "all"
+        ? allExceptions
+        : allExceptions.filter(item => item.status === activeFilter);
+
+      tbody.innerHTML = filtered.map(item => `
+        <tr>
+          <td><code>${escapeHtml(item.id)}</code></td>
+          <td><code>${escapeHtml(item.tx_id)}</code></td>
+          <td>${escapeHtml(item.reason)}</td>
+          <td>${escapeHtml(item.amount)}</td>
+          <td><span class="pill ${escapeHtml(item.status)}">${escapeHtml(item.status)}</span></td>
+        </tr>
+      `).join("");
+    }
+
+    function escapeHtml(value) {
+      return String(value ?? "")
+        .replaceAll("&", "&amp;")
+        .replaceAll("<", "&lt;")
+        .replaceAll(">", "&gt;")
+        .replaceAll('"', "&quot;");
+    }
+
+    function renderKpis(m) {
+      const items = [
+        ["Region / Memory", `${m.region} · ${m.processor_memory_mb} MB`],
+        ["Concurrency", `${m.workers} workers · batch ${m.batch_size}`],
+        ["dupes.csv (4 rows)", `${m.dupes_run_ms} ms`],
+        ["Alarm Lifecycle", m.alarm_recovery]
+      ];
+      document.getElementById("kpis").innerHTML = items.map(([label, value]) => `
+        <div class="card">
+          <div class="label">${escapeHtml(label)}</div>
+          <div class="value">${escapeHtml(value)}</div>
+        </div>
+      `).join("");
+    }
+
+    document.querySelectorAll("button[data-filter]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        activeFilter = btn.dataset.filter;
+        document.querySelectorAll("button[data-filter]").forEach(b => b.classList.toggle("active", b === btn));
+        renderExceptions();
+      });
+    });
+
+    Promise.all([
+      fetch("./metrics.json").then(r => { if (!r.ok) throw new Error("metrics.json failed"); return r.json(); }),
+      fetch("./exceptions.json").then(r => { if (!r.ok) throw new Error("exceptions.json failed"); return r.json(); })
+    ])
+      .then(([metrics, exceptions]) => {
+        renderKpis(metrics);
+        allExceptions = exceptions;
+        renderExceptions();
+      })
+      .catch(err => {
+        document.getElementById("err").textContent = `Could not load snapshot data: ${err.message}`;
+      });
+  </script>
+</body>
+</html>
+EOF

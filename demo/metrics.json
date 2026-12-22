@@ -1,0 +1,9 @@
+{
+  "region": "eu-west-2",
+  "processor_memory_mb": 1024,
+  "workers": 16,
+  "batch_size": 1,
+  "dupes_run_ms": 909,
+  "load_5000_status": "timeout_to_dlq_after_3_attempts",
+  "alarm_recovery": "ALARM -> OK"
+}

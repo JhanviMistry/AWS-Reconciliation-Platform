@@ -1,0 +1,5 @@
+[
+  {"id": "exc-101", "tx_id": "tx-001", "reason": "high_value_gbp", "amount": "25000.00", "status": "open"},
+  {"id": "exc-102", "tx_id": "tx-002", "reason": "conflict_amount", "amount": "410.00", "status": "open"},
+  {"id": "exc-103", "tx_id": "tx-003", "reason": "duplicate_ref", "amount": "140.00", "status": "resolved"}
+]
