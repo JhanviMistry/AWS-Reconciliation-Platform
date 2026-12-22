@@ -18,3 +18,5 @@ __pycache__/
 .pytest_cache/
 
 load_*.csv  
+.DS_Store
+dupes.csv
