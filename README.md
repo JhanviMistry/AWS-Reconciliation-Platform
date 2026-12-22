@@ -6,6 +6,13 @@ A serverless pipeline that ingests transaction files, validates every row, flags
 
 ---
 
+## Documentation
+
+* **[docs/architecture.md](docs/architecture.md)** — C4 context and container diagrams, key flows, and trust boundaries
+* **[docs/adr/](docs/adr/)** — Architecture Decision Records (DynamoDB vs RDS, SQS, Lambda vs Fargate, async intake, IAM auth)
+* **[docs/nfr.md](docs/nfr.md)** — Non-functional requirements, cost breakdown, and 10x scaling plan
+* **[docs/load-test.md](docs/load-test.md)** — Measured baseline throughput, timeout ceiling, and idempotency checks
+
 ## The problem (client brief)
 
 A finance operations team receives batches of transaction records as CSV files. Today the checks are manual: someone eyeballs the file, spots problems (or doesn't), and there is no reliable record of who decided what.
@@ -27,15 +34,19 @@ flowchart LR
     S3 -->|ObjectCreated event| Q[SQS queue]
     Q -->|batch of 5, partial failure reporting| P[Processor Lambda]
     Q -. after 3 failed receives .-> DLQ[SQS dead-letter queue]
+    DLQ --> CW[CloudWatch alarms]
+    P --> CW
+    CW --> SNS[SNS email alerts]
     P -->|conditional writes| T[(DynamoDB<br/>transactions)]
     P -->|conditional writes| E[(DynamoDB<br/>exceptions)]
     R[Reviewer] -->|SigV4-signed requests| API[API Gateway HTTP API<br/>IAM auth, throttled]
     API --> RL[Reviewer Lambda]
+    RL --> CW
     RL -->|read, atomic review| E
     RL -->|append-only events| A[(DynamoDB<br/>audit)]
 ```
 
-**Flow:** a file lands in `incoming/` in S3. S3 publishes an event to SQS. The processor Lambda reads the file, validates each row, and writes clean rows to `transactions` and rule violations to `exceptions`. Reviewers list open exceptions and approve or reject each one through the API. Each decision updates the exception and appends an audit event in a single atomic transaction.
+**Flow:** a file lands in `incoming/` in S3. S3 publishes an event to SQS. The processor Lambda reads the file, validates each row, and writes clean rows to `transactions` and rule violations to `exceptions`. Poison files that fail three times land in the DLQ and trigger a CloudWatch alarm via SNS email. Reviewers list open exceptions and approve or reject each one through the API. Each decision updates the exception and appends an audit event in a single atomic transaction.
 
 ## What each component does
 
@@ -47,6 +58,7 @@ flowchart LR
 | **DynamoDB** | Three tables: `transactions` (ingested rows), `exceptions` (rule violations and review status), `audit` (append-only review events). |
 | **API Gateway (HTTP API)** | Review interface. Every route requires AWS IAM (SigV4) authentication, with rate limiting. |
 | **Reviewer Lambda** | Lists exceptions, records review decisions, serves audit history. |
+| **CloudWatch + SNS** | Four alarms (DLQ depth, queue backlog, processor errors, reviewer errors) with email alerts and recovery notifications. |
 | **Terraform** | All infrastructure as code. |
 
 ## Validation rules
@@ -63,12 +75,18 @@ flowchart LR
 
 Rules live in `src/processor/rules.py`, separate from the handler, so they are unit-testable without AWS. Money is handled with `Decimal`, never floats.
 
-## Failure handling
+## Failure handling & observability
 
 The system distinguishes two kinds of failure on purpose:
 
 - **A malformed file** (for example, missing required columns) is a *poison message*. The handler raises, SQS retries, and after three attempts the message lands in the DLQ for investigation.
 - **Bad rows inside a valid file** are *data problems*. They become exception records for human review, and the file itself succeeds.
+
+Four CloudWatch alarms monitor the pipeline and notify via SNS email (including `OK` recovery emails):
+
+- `exception-platform-dlq-not-empty` — triggers when a message lands in the DLQ (the main signal for permanently failed files).
+- `exception-platform-queue-backlog` — triggers when the oldest queued message waits over 10 minutes.
+- `exception-platform-processor-errors` / `exception-platform-reviewer-errors` — catch unhandled crashes, timeouts, or import errors.
 
 ## Idempotency
 
@@ -92,7 +110,7 @@ All routes require a SigV4-signed request.
 Design points:
 
 - **The reviewer's identity comes from the IAM principal on the request**, never from the request body, so it cannot be spoofed.
-- **A reason is mandatory** for every decision.
+- **A reason is mandatory** for every decision (capped at 1,000 characters).
 - **Review is atomic:** the status change and the audit event are written in one DynamoDB transaction. You cannot get one without the other.
 - **A decision can't be overwritten.** Reviewing an already-reviewed exception returns `409`.
 
@@ -102,11 +120,11 @@ Full write-ups live in [`docs/adr/`](docs/adr/).
 
 | Decision | Chosen | Alternatives considered | Why |
 |---|---|---|---|
-| State store | **DynamoDB** | RDS PostgreSQL | Conditional writes give idempotency without locks; on-demand pricing suits spiky, low-volume load; no database to patch or keep running. Trade-off: no ad-hoc relational queries. |
-| Event transport | **S3 to SQS** | S3 to Lambda directly, EventBridge | A queue gives buffering, retry control and a DLQ. EventBridge adds routing power this pipeline doesn't need yet. |
-| Compute | **Lambda** | ECS Fargate | Bursty, short jobs with idle time between files. Pay per invocation. |
-| API | **HTTP API with IAM auth** | REST API, Cognito | Cheaper and simpler. IAM auth gives a verifiable caller identity for the audit trail. |
-| Intake | **Asynchronous (file drop + queue)** | Synchronous API upload | Uploaders don't wait on validation and retries are handled by the platform. |
+| State store | **DynamoDB** ([ADR 0001](docs/adr/0001-dynamodb-over-rds.md)) | RDS PostgreSQL | Conditional writes give idempotency without locks; on-demand pricing suits spiky, low-volume load; no database to patch or keep running. Trade-off: no ad-hoc relational queries. |
+| Event transport | **S3 to SQS** ([ADR 0002](docs/adr/0002-sqs-between-s3-and-processor.md)) | S3 to Lambda directly, EventBridge | A queue gives buffering, retry control and a DLQ. EventBridge adds routing power this pipeline doesn't need yet. |
+| Compute | **Lambda** ([ADR 0003](docs/adr/0003-lambda-over-fargate.md)) | ECS Fargate | Bursty, short jobs with idle time between files. Pay per invocation. |
+| Intake | **Asynchronous (file drop + queue)** ([ADR 0004](docs/adr/0004-asynchronous-file-intake.md)) | Synchronous API upload | Uploaders don't wait on validation and retries are handled by the platform. |
+| API auth | **HTTP API with IAM auth** ([ADR 0005](docs/adr/0005-iam-auth-on-http-api.md)) | REST API, Cognito | Cheaper and simpler. IAM auth gives a verifiable caller identity for the audit trail. |
 
 ## Security
 
@@ -115,7 +133,7 @@ Full write-ups live in [`docs/adr/`](docs/adr/).
 - API authentication via IAM (SigV4); unauthenticated requests receive `403`.
 - API rate limiting (5 requests/second, burst 10).
 - Audit events are only ever added, never updated.
-- No credentials or Terraform state are committed (see `.gitignore`).
+- No credentials, `terraform.tfvars`, build zips, or Terraform state are committed (see `.gitignore`).
 
 ## Repository layout
 
@@ -123,9 +141,10 @@ Full write-ups live in [`docs/adr/`](docs/adr/).
 infra/            Terraform (all AWS resources)
 src/processor/    File processing Lambda: handler.py, rules.py
 src/reviewer/     Review API Lambda
+scripts/          Synthetic CSV load-test generator
 tests/            Unit tests for validation rules
 docs/adr/         Architecture decision records
-docs/diagrams/    Architecture diagrams
+docs/             C4 diagrams (architecture.md), NFRs (nfr.md), load-test results
 ```
 
 ## Run it yourself
@@ -136,6 +155,9 @@ docs/diagrams/    Architecture diagrams
 # Unit tests
 pip install pytest
 pytest tests/
+
+# Configure alert email (gitignored)
+echo 'alert_email = "your-email@example.com"' > infra/terraform.tfvars
 
 # Deploy
 cd infra
@@ -164,32 +186,39 @@ Run against a deployed stack:
 - A valid file is processed and its rows are counted.
 - A file with the wrong headers fails and is retried by SQS (same message ID across attempts).
 - A file with high-value, malformed and invalid rows is processed: clean rows are stored and the rest are flagged.
-- Uploading identical data again under two new filenames produced zero new records on both runs, confirming idempotent processing.
+- Uploading identical data again under new filenames produces zero new records, confirming idempotent processing.
+- Duplicate-only files measured at **54–61 rows/s**; overlapping runs, a 30 s timeout, and an SQS retry on a 1,000-row file still ended with **exactly 1,000 transactions** and **57 exceptions** (no lost or double-counted rows).
+- A dead-lettered file triggers a CloudWatch alarm and SNS email alert, and transitions back to `OK` when the queue is cleared.
+- `GET /exceptions?status=open` returns flagged records with proper numeric `row_number` values; `POST /review` approves an open exception atomically.
 
-## Implemented, test evidence pending
+## Baseline load-test findings
 
-- Dead-letter queue landing after the third failed attempt
-- Conflicting duplicate detection (same ID, different content)
-- Review API: IAM-authenticated access, approve/reject, double-review protection (`409`), audit trail
+Measured with sequential per-row DynamoDB calls (256 MB Lambda, 30 s timeout):
 
+| Observation | Result |
+|---|---|
+| Duplicate-only files (read path) | 54–61 rows/s |
+| New rows (read + write) | ~25–30 rows/s (inferred from 30 s timeout cut-off) |
+| 1,000-row new file | Timed out at 30 s after ~900 rows; retry finished cleanly as duplicates |
+| 5,000-row new file | Timed out on repeated attempts; progress survived retries (1,508 rows persisted after two attempts) |
 
+**Next step:** switch the processor to concurrent per-row writes (thread pool, `batch_size = 1`) and re-run clean measurements.
 
 ## Known limitations and next steps
 
-Being explicit about what this does not do yet:
-
-- [ ] CloudWatch alarms (DLQ depth, Lambda errors) with SNS notifications
-- [ ] A reviewer UI (currently API only)
+- [ ] **Concurrent processor writes** (`ThreadPoolExecutor` + `batch_size = 1`) not yet re-measured after the sequential baseline
+- [ ] **Read-only recruiter demo UI** (static synthetic snapshot on GitHub Pages; `POST /review` stays IAM-gated)
+- [ ] **Optional advisory AI summaries** via Amazon Bedrock (`nvidia.nemotron-nano-3-30b` verified in `eu-west-2`; DynamoDB Stream + explainer Lambda not yet deployed)
 - [ ] Any IAM principal allowed to invoke the API can review; there is no separate reviewer role or approval limit
 - [ ] Approving an exception does not yet update the parent transaction's status when a transaction has several exceptions
 - [ ] Encryption uses AWS-managed keys rather than a customer-managed KMS key
 - [ ] Lambdas run outside a VPC; access control relies on IAM rather than network isolation
-- [ ] No load testing yet, so no throughput or latency claims are made here
+- [ ] DynamoDB point-in-time recovery (PITR) and S3 versioning are not yet enabled
 
 ## What would change at 10x load
 
 - **Listing exceptions** currently uses a table scan. Add a global secondary index on `status` so reads stay cheap as the table grows.
-- **Large files:** process by streaming in chunks, or split a file into multiple messages so a single invocation doesn't approach the Lambda timeout.
+- **Large files:** process concurrently within an invocation, and split very large files into multiple messages so no single invocation nears the Lambda timeout.
 - **Concurrency:** set reserved concurrency on the processor to protect DynamoDB and downstream systems from a burst of uploads.
 - **Query needs:** if reviewers need rich filtering and reporting, export to a relational or analytical store rather than querying DynamoDB directly.
 - **Cost:** DynamoDB on-demand is cheapest at low, spiky volume. At sustained high throughput, provisioned capacity with auto scaling becomes worth comparing.
