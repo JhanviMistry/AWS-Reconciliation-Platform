@@ -1,0 +1,130 @@
+{
+    "meta": {
+      "title": "Event-Driven Exception & Reconciliation Platform",
+      "region": "eu-west-2",
+      "runtime": "Python 3.12 · Terraform · S3 · SQS · Lambda · DynamoDB · CloudWatch/SNS",
+      "mode": "Read-only Git-backed snapshot ($0 idle cost; live AWS spun up on demand)"
+    },
+    "pipeline": [
+      {
+        "id": "s3",
+        "title": "1. S3 Upload",
+        "detail": "CSV batches land in incoming/ and emit S3 event notifications."
+      },
+      {
+        "id": "sqs",
+        "title": "2. SQS Queue",
+        "detail": "batch_size = 1 isolates each file so a bad/slow upload cannot block others. maxReceiveCount = 3."
+      },
+      {
+        "id": "lambda",
+        "title": "3. Processor Lambda",
+        "detail": "1,024 MB memory, 30 s timeout, 16 ThreadPoolExecutor workers with thread-local DynamoDB clients."
+      },
+      {
+        "id": "ddb",
+        "title": "4. DynamoDB",
+        "detail": "On-demand tables store transactions, flagged exceptions, and audit history with dedup/conflict checks."
+      },
+      {
+        "id": "dlq",
+        "title": "5. DLQ + CloudWatch/SNS",
+        "detail": "Poison or timed-out files route to exception-platform-dlq after 3 attempts and trigger email alarms."
+      }
+    ],
+    "scenarios": [
+      {
+        "id": "dupes",
+        "label": "dupes.csv (4 rows · 909 ms)",
+        "status": "PASS",
+        "summary": "Verified intra-file duplicate and conflict detection under 1,024 MB / 16 workers.",
+        "metrics": {
+          "rows": 4,
+          "duration_ms": 909,
+          "duplicates": 3,
+          "conflicts": 1,
+          "peak_memory_mb": 127
+        },
+        "active_stages": ["s3", "sqs", "lambda", "ddb"],
+        "exceptions": [
+          {
+            "id": "exc-dup-01",
+            "tx_id": "tx-1001",
+            "rule": "duplicate_ref",
+            "raw": "140.00 USD",
+            "note": "Matched existing transaction fingerprint inside batch.",
+            "status": "open"
+          },
+          {
+            "id": "exc-con-01",
+            "tx_id": "tx-1002",
+            "rule": "conflict_amount",
+            "raw": "410.00 GBP vs 395.00 GBP",
+            "note": "Same transaction_id appeared with conflicting amounts.",
+            "status": "open"
+          }
+        ],
+        "events": [
+          "INIT_START python:3.12 (cold start 378.61 ms)",
+          "file_processed: key=incoming/dupes.csv rows=4 duplicates=3 conflicts=1 workers=16 duration_ms=909"
+        ]
+      },
+      {
+        "id": "load_5000",
+        "label": "load_5000.csv (Timeout → DLQ)",
+        "status": "DLQ",
+        "summary": "Single-invocation 5,000-row new file hit the 30 s Lambda ceiling on all 3 attempts and routed to DLQ.",
+        "metrics": {
+          "rows": 5000,
+          "duration_ms": 30000,
+          "duplicates": 0,
+          "conflicts": 0,
+          "peak_memory_mb": 291
+        },
+        "active_stages": ["s3", "sqs", "lambda", "dlq"],
+        "exceptions": [
+          {
+            "id": "dlq-5000",
+            "tx_id": "batch-load_5000",
+            "rule": "lambda_timeout_30s",
+            "raw": "5,000 new rows",
+            "note": "Retried 3× via SQS (max memory 281–291 MB), then moved to exception-platform-dlq.",
+            "status": "open"
+          }
+        ],
+        "events": [
+          "Attempt 1: Status: timeout | Duration: 30000.00 ms | Max Memory Used: 291 MB",
+          "Attempt 2: Status: timeout | Duration: 30000.00 ms | Max Memory Used: 281 MB",
+          "Attempt 3 exhausted → moved to exception-platform-dlq (ApproximateNumberOfMessages: 1)"
+        ]
+      },
+      {
+        "id": "alarm",
+        "label": "Alarm Lifecycle (ALARM → OK)",
+        "status": "RECOVERED",
+        "summary": "CloudWatch detected processor timeouts, alerted via SNS email, and auto-recovered after quiet period.",
+        "metrics": {
+          "rows": 0,
+          "duration_ms": 300000,
+          "duplicates": 0,
+          "conflicts": 0,
+          "peak_memory_mb": 0
+        },
+        "active_stages": ["lambda", "dlq"],
+        "exceptions": [
+          {
+            "id": "alm-01",
+            "tx_id": "exception-platform-processor-errors",
+            "rule": "errors > 0 in 300s",
+            "raw": "OK -> ALARM -> OK",
+            "note": "Recovered at 2026-12-22 18:05:24 UTC (TreatMissingData: notBreaching).",
+            "status": "resolved"
+          }
+        ],
+        "events": [
+          "17:45:24 UTC: State Change OK -> ALARM (SNS email sent)",
+          "18:05:24 UTC: State Change ALARM -> OK (no datapoints received, treated as NonBreaching)"
+        ]
+      }
+    ]
+}

@@ -3,17 +3,19 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Exception & Reconciliation Platform — Read-Only Snapshot</title>
+  <title>Exception & Reconciliation Platform — Interactive Snapshot</title>
   <style>
     :root {
       --bg: #0f172a;
-      --card: #1e293b;
+      --panel: #1e293b;
+      --panel-2: #0b1220;
       --text: #f8fafc;
       --muted: #94a3b8;
       --border: #334155;
       --accent: #38bdf8;
-      --open: #f59e0b;
-      --resolved: #22c55e;
+      --pass: #22c55e;
+      --warn: #f59e0b;
+      --bad: #ef4444;
     }
     * { box-sizing: border-box; }
     body {
@@ -23,160 +25,226 @@
       color: var(--text);
       line-height: 1.5;
     }
-    .wrap { max-width: 960px; margin: 0 auto; padding: 2rem 1.25rem 3rem; }
+    .wrap { max-width: 1080px; margin: 0 auto; padding: 1.75rem 1.25rem 3.5rem; }
     .banner {
       background: rgba(56, 189, 248, 0.12);
-      border: 1px solid rgba(56, 189, 248, 0.4);
+      border: 1px solid rgba(56, 189, 248, 0.35);
       border-radius: 10px;
-      padding: 0.75rem 1rem;
-      font-size: 0.9rem;
+      padding: 0.7rem 1rem;
+      font-size: 0.88rem;
       color: #e0f2fe;
-      margin-bottom: 1.5rem;
+      margin-bottom: 1.25rem;
     }
-    h1 { margin: 0 0 0.25rem; font-size: 1.6rem; }
-    .subtitle { margin: 0 0 1.5rem; color: var(--muted); }
-    .grid {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
-      gap: 0.9rem;
-      margin-bottom: 1.75rem;
-    }
-    .card {
-      background: var(--card);
-      border: 1px solid var(--border);
-      border-radius: 12px;
-      padding: 1rem;
-    }
-    .label { font-size: 0.78rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
-    .value { font-size: 1.35rem; font-weight: 700; margin-top: 0.25rem; }
-    .controls { display: flex; gap: 0.5rem; align-items: center; margin-bottom: 0.9rem; flex-wrap: wrap; }
-    button {
-      background: var(--card);
+    h1 { margin: 0 0 0.25rem; font-size: 1.7rem; }
+    .sub { margin: 0 0 1.4rem; color: var(--muted); font-size: 0.95rem; }
+    .section-title { font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); margin: 1.5rem 0 0.6rem; }
+
+    /* Scenario tabs */
+    .tabs { display: flex; gap: 0.6rem; flex-wrap: wrap; margin-bottom: 1rem; }
+    .tab {
+      background: var(--panel);
       color: var(--text);
       border: 1px solid var(--border);
-      border-radius: 8px;
-      padding: 0.45rem 0.8rem;
+      border-radius: 9px;
+      padding: 0.55rem 0.95rem;
       cursor: pointer;
       font-size: 0.9rem;
     }
-    button.active { border-color: var(--accent); color: var(--accent); font-weight: 600; }
+    .tab.active { border-color: var(--accent); color: var(--accent); font-weight: 600; }
+
+    /* Pipeline strip */
+    .pipeline {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+      gap: 0.75rem;
+    }
+    .stage {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 0.85rem 0.95rem;
+      opacity: 0.45;
+      transition: opacity 0.2s, border-color 0.2s;
+    }
+    .stage.lit { opacity: 1; border-color: var(--accent); }
+    .stage h3 { margin: 0 0 0.3rem; font-size: 0.95rem; }
+    .stage p { margin: 0; font-size: 0.82rem; color: var(--muted); }
+
+    /* Summary & metrics */
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 1rem 1.1rem;
+    }
+    .row-top { display: flex; justify-content: space-between; align-items: center; gap: 1rem; flex-wrap: wrap; }
+    .badge {
+      padding: 0.2rem 0.6rem;
+      border-radius: 999px;
+      font-size: 0.76rem;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+    }
+    .badge.PASS, .badge.RECOVERED { background: rgba(34, 197, 94, 0.18); color: var(--pass); }
+    .badge.DLQ { background: rgba(239, 68, 68, 0.18); color: var(--bad); }
+    .kpis {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+      gap: 0.75rem;
+      margin-top: 0.9rem;
+    }
+    .kpi { background: var(--panel-2); border: 1px solid var(--border); border-radius: 10px; padding: 0.7rem 0.85rem; }
+    .kpi .label { font-size: 0.74rem; color: var(--muted); text-transform: uppercase; }
+    .kpi .val { font-size: 1.2rem; font-weight: 700; margin-top: 0.15rem; }
+
+    /* Table & logs */
     table {
       width: 100%;
       border-collapse: collapse;
-      background: var(--card);
+      background: var(--panel);
       border: 1px solid var(--border);
       border-radius: 12px;
       overflow: hidden;
     }
-    th, td { padding: 0.75rem 0.9rem; text-align: left; border-bottom: 1px solid var(--border); font-size: 0.92rem; }
-    th { color: var(--muted); font-weight: 600; font-size: 0.8rem; text-transform: uppercase; }
+    th, td { padding: 0.7rem 0.85rem; text-align: left; border-bottom: 1px solid var(--border); font-size: 0.88rem; vertical-align: top; }
+    th { color: var(--muted); font-size: 0.76rem; text-transform: uppercase; }
     tr:last-child td { border-bottom: none; }
     .pill {
       display: inline-block;
-      padding: 0.15rem 0.55rem;
+      padding: 0.15rem 0.5rem;
       border-radius: 999px;
-      font-size: 0.8rem;
+      font-size: 0.76rem;
       font-weight: 600;
     }
-    .pill.open { background: rgba(245, 158, 11, 0.18); color: var(--open); }
-    .pill.resolved { background: rgba(34, 197, 94, 0.18); color: var(--resolved); }
-    .error { color: #fca5a5; margin-top: 0.75rem; }
+    .pill.open { background: rgba(245, 158, 11, 0.18); color: var(--warn); }
+    .pill.resolved { background: rgba(34, 197, 94, 0.18); color: var(--pass); }
+    .logs {
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 0.9rem 1rem;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 0.82rem;
+      color: #cbd5e1;
+      white-space: pre-wrap;
+    }
+    .err { color: #fca5a5; margin-top: 1rem; }
   </style>
 </head>
 <body>
   <div class="wrap">
-    <div class="banner">
-      Read-only recruiter snapshot using synthetic fixtures — no live AWS API calls, mutations, or credentials.
+    <div class="banner" id="banner">Loading snapshot…</div>
+    <h1 id="title">Exception &amp; Reconciliation Platform</h1>
+    <p class="sub" id="subtitle"></p>
+
+    <div class="section-title">1. Pick a real test scenario</div>
+    <div class="tabs" id="tabs"></div>
+
+    <div class="section-title">2. Event-driven pipeline (active stages highlighted)</div>
+    <div class="pipeline" id="pipeline"></div>
+
+    <div class="section-title">3. Scenario result &amp; metrics</div>
+    <div class="card">
+      <div class="row-top">
+        <div id="scenario-summary"></div>
+        <span class="badge" id="scenario-badge"></span>
+      </div>
+      <div class="kpis" id="kpis"></div>
     </div>
-    <h1>Exception &amp; Reconciliation Platform</h1>
-    <p class="subtitle">Serverless SQS/Lambda/DynamoDB baseline &amp; exception queue preview</p>
 
-    <section class="grid" id="kpis" aria-label="Load and architecture metrics"></section>
-
-    <div class="controls" role="group" aria-label="Filter exceptions by status">
-      <button type="button" data-filter="all" class="active">All</button>
-      <button type="button" data-filter="open">Open</button>
-      <button type="button" data-filter="resolved">Resolved</button>
-    </div>
-
+    <div class="section-title">4. Flagged exceptions &amp; findings</div>
     <table>
       <thead>
         <tr>
-          <th>Exception ID</th>
-          <th>Transaction</th>
-          <th>Reason</th>
-          <th>Amount</th>
+          <th>ID</th>
+          <th>Transaction / Resource</th>
+          <th>Rule</th>
+          <th>Observed Value</th>
+          <th>Why It Matters</th>
           <th>Status</th>
         </tr>
       </thead>
       <tbody id="rows"></tbody>
     </table>
-    <div id="err" class="error"></div>
+
+    <div class="section-title">5. CloudWatch / SQS evidence log</div>
+    <div class="logs" id="logs"></div>
+    <div class="err" id="err"></div>
   </div>
 
   <script>
-    let allExceptions = [];
-    let activeFilter = "all";
+    let data = null;
+    let activeId = null;
 
-    function renderExceptions() {
-      const tbody = document.getElementById("rows");
-      const filtered = activeFilter === "all"
-        ? allExceptions
-        : allExceptions.filter(item => item.status === activeFilter);
-
-      tbody.innerHTML = filtered.map(item => `
-        <tr>
-          <td><code>${escapeHtml(item.id)}</code></td>
-          <td><code>${escapeHtml(item.tx_id)}</code></td>
-          <td>${escapeHtml(item.reason)}</td>
-          <td>${escapeHtml(item.amount)}</td>
-          <td><span class="pill ${escapeHtml(item.status)}">${escapeHtml(item.status)}</span></td>
-        </tr>
-      `).join("");
-    }
-
-    function escapeHtml(value) {
-      return String(value ?? "")
+    function esc(v) {
+      return String(v ?? "")
         .replaceAll("&", "&amp;")
         .replaceAll("<", "&lt;")
         .replaceAll(">", "&gt;")
         .replaceAll('"', "&quot;");
     }
 
-    function renderKpis(m) {
-      const items = [
-        ["Region / Memory", `${m.region} · ${m.processor_memory_mb} MB`],
-        ["Concurrency", `${m.workers} workers · batch ${m.batch_size}`],
-        ["dupes.csv (4 rows)", `${m.dupes_run_ms} ms`],
-        ["Alarm Lifecycle", m.alarm_recovery]
+    function render() {
+      const s = data.scenarios.find(x => x.id === activeId) || data.scenarios[0];
+
+      document.getElementById("tabs").innerHTML = data.scenarios.map(item =>
+        `<button class="tab ${item.id === s.id ? "active" : ""}" data-id="${esc(item.id)}">${esc(item.label)}</button>`
+      ).join("");
+
+      document.querySelectorAll(".tab").forEach(btn => {
+        btn.addEventListener("click", () => {
+          activeId = btn.dataset.id;
+          render();
+        });
+      });
+
+      document.getElementById("pipeline").innerHTML = data.pipeline.map(st => {
+        const lit = s.active_stages.includes(st.id) ? "lit" : "";
+        return `<div class="stage ${lit}"><h3>${esc(st.title)}</h3><p>${esc(st.detail)}</p></div>`;
+      }).join("");
+
+      document.getElementById("scenario-summary").textContent = s.summary;
+      const badge = document.getElementById("scenario-badge");
+      badge.textContent = s.status;
+      badge.className = `badge ${s.status}`;
+
+      const kpiItems = [
+        ["Rows", s.metrics.rows],
+        ["Duration", `${s.metrics.duration_ms.toLocaleString()} ms`],
+        ["Duplicates", s.metrics.duplicates],
+        ["Conflicts", s.metrics.conflicts],
+        ["Peak Memory", s.metrics.peak_memory_mb ? `${s.metrics.peak_memory_mb} MB` : "—"]
       ];
-      document.getElementById("kpis").innerHTML = items.map(([label, value]) => `
-        <div class="card">
-          <div class="label">${escapeHtml(label)}</div>
-          <div class="value">${escapeHtml(value)}</div>
-        </div>
+      document.getElementById("kpis").innerHTML = kpiItems.map(([l, v]) =>
+        `<div class="kpi"><div class="label">${esc(l)}</div><div class="val">${esc(v)}</div></div>`
+      ).join("");
+
+      document.getElementById("rows").innerHTML = s.exceptions.map(e => `
+        <tr>
+          <td><code>${esc(e.id)}</code></td>
+          <td><code>${esc(e.tx_id)}</code></td>
+          <td>${esc(e.rule)}</td>
+          <td>${esc(e.raw)}</td>
+          <td>${esc(e.note)}</td>
+          <td><span class="pill ${esc(e.status)}">${esc(e.status)}</span></td>
+        </tr>
       `).join("");
+
+      document.getElementById("logs").textContent = s.events.join("\n");
     }
 
-    document.querySelectorAll("button[data-filter]").forEach(btn => {
-      btn.addEventListener("click", () => {
-        activeFilter = btn.dataset.filter;
-        document.querySelectorAll("button[data-filter]").forEach(b => b.classList.toggle("active", b === btn));
-        renderExceptions();
-      });
-    });
-
-    Promise.all([
-      fetch("./metrics.json").then(r => { if (!r.ok) throw new Error("metrics.json failed"); return r.json(); }),
-      fetch("./exceptions.json").then(r => { if (!r.ok) throw new Error("exceptions.json failed"); return r.json(); })
-    ])
-      .then(([metrics, exceptions]) => {
-        renderKpis(metrics);
-        allExceptions = exceptions;
-        renderExceptions();
+    fetch("./scenarios.json")
+      .then(r => { if (!r.ok) throw new Error("Could not load scenarios.json"); return r.json(); })
+      .then(json => {
+        data = json;
+        activeId = data.scenarios[0].id;
+        document.getElementById("banner").textContent = `${data.meta.mode} · Region: ${data.meta.region}`;
+        document.getElementById("title").textContent = data.meta.title;
+        document.getElementById("subtitle").textContent = data.meta.runtime;
+        render();
       })
       .catch(err => {
-        document.getElementById("err").textContent = `Could not load snapshot data: ${err.message}`;
+        document.getElementById("err").textContent = err.message;
       });
   </script>
 </body>
