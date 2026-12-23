@@ -1,6 +1,6 @@
 # Event-Driven Exception & Reconciliation Platform (AWS)
 
-**Live read-only snapshot (synthetic data):** https://jhanvimistry.github.io/AWS-Reconciliation-Platform/demo/  
+**Live read-only snapshot (synthetic data):** https://jhanvimistry.github.io/AWS-Reconciliation-Platform/  
 **Load & DLQ test results:** [docs/load-test.md](docs/load-test.md)
 
 A serverless pipeline that ingests transaction files, validates every row, flags exceptions, and routes them to a human reviewer through an authenticated API with a tamper-evident audit trail. Built on AWS with Terraform.
